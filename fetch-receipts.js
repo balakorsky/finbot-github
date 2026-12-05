@@ -14,6 +14,7 @@ const CREDENTIALS_PATH = path.join(__dirname, 'credentials', 'client_secret.json
 const TOKEN_PATH = path.join(__dirname, 'credentials', 'token.json');
 const PROCESSED_FILE = 'processed-messages.json';
 const DOWNLOADS_DIR = path.join(__dirname, 'downloads');
+const DOWNLOAD_REPORT = process.env.DOWNLOAD_REPORT;
 
 const SENDERS = [
   { name: '019mobile',      query: 'from:019mobile.co.il' },
@@ -33,11 +34,6 @@ const YEAR_START = `${new Date().getFullYear()}/01/01`;
 
 function log(msg) {
   console.log(`[${new Date().toISOString()}] ${msg}`);
-}
-
-// Передаёт значение в следующие шаги GitHub Actions (локально — no-op).
-function setOutput(name, value) {
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
 function getAuthClient() {
@@ -92,21 +88,29 @@ async function fetchAttachmentsForSender(gmail, sender, targetDir, processedIds)
       const msg = await gmail.users.messages.get({ userId: 'me', id: msgMeta.id, format: 'full' });
       const subject = (msg.data.payload.headers || []).find((h) => h.name === 'Subject')?.value || 'no-subject';
       const dateStr = new Date(parseInt(msg.data.internalDate, 10)).toISOString().slice(0, 10);
-      const parts = collectParts(msg.data.payload);
+      const pdfs = collectParts(msg.data.payload).filter((part) =>
+        part.body?.attachmentId && part.filename.toLowerCase().endsWith('.pdf') &&
+        (!sender.pdfFilter || sender.pdfFilter.test(part.filename))
+      );
 
-      for (const part of parts) {
-        if (!part.filename || !part.body?.attachmentId) continue;
-        if (!part.filename.toLowerCase().endsWith('.pdf')) continue;
-        if (sender.pdfFilter && !sender.pdfFilter.test(part.filename)) continue;
-
+      for (const part of pdfs) {
         const att = await gmail.users.messages.attachments.get({
           userId: 'me', messageId: msgMeta.id, id: part.body.attachmentId,
         });
         const buffer = Buffer.from(att.data.data, 'base64');
         const filename = `${dateStr}_${sender.name}_${sanitizeFilename(subject)}_${sanitizeFilename(part.filename)}`;
         fs.writeFileSync(path.join(targetDir, filename), buffer);
+        if (DOWNLOAD_REPORT) {
+          fs.appendFileSync(DOWNLOAD_REPORT, `${filename.replace(/[\r\n]/g, ' ')}\n`);
+        }
         log(`  ✅ Скачан: ${sender.name} / ${crypto.createHash('sha256').update(filename).digest('hex').slice(0, 8)}`);
         saved++;
+      }
+
+      if (pdfs.length > 0 && msg.data.labelIds?.includes('UNREAD')) {
+        await gmail.users.messages.modify({
+          userId: 'me', id: msgMeta.id, requestBody: { removeLabelIds: ['UNREAD'] },
+        });
       }
 
       processedIds.add(msgMeta.id);
@@ -140,7 +144,6 @@ async function main() {
   }
 
   log(`=== Готово. Скачано новых файлов: ${total} → ${targetDir} ===`);
-  setOutput('downloaded', total);
 
   if (total === 0) {
     try { fs.rmdirSync(targetDir); } catch {}

@@ -48,7 +48,8 @@ jobs:
           node -e "JSON.parse(require('fs').readFileSync('credentials/token.json','utf8')); console.log('token OK')"
 
       - name: Fetch receipts from Gmail
-        id: fetch
+        env:
+          DOWNLOAD_REPORT: ${{ runner.temp }}/downloaded-receipts.txt
         run: node fetch-receipts.js
 
       - name: Upload to FinBot
@@ -69,24 +70,47 @@ jobs:
           git pull --rebase origin main
           git push
 
-      - name: Notify Telegram — success
-        if: success()
+      - name: Notify Telegram
+        if: ${{ !cancelled() }}
         env:
-          DOWNLOADED: ${{ steps.fetch.outputs.downloaded || 0 }}
+          DOWNLOAD_REPORT: ${{ runner.temp }}/downloaded-receipts.txt
           UPLOADED: ${{ steps.upload.outputs.uploaded || 0 }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          if [ "$DOWNLOADED" -eq 0 ] && [ "$UPLOADED" -eq 0 ]; then
+          export LC_ALL=C
+          downloaded=0
+          if [ -f "$DOWNLOAD_REPORT" ]; then
+            downloaded=$(awk 'END { print NR }' "$DOWNLOAD_REPORT")
+          fi
+
+          send_message() {
+            curl --fail --silent --show-error --output /dev/null --max-time 30 \
+              --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" \
+              --data-urlencode "text=$1" \
+              "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage"
+          }
+
+          if [ "$JOB_STATUS" = failure ]; then
+            TEXT="❌ FinBot: ошибка! Подробности: $RUN_URL"
+          elif [ "$downloaded" -eq 0 ] && [ "$UPLOADED" -eq 0 ]; then
             TEXT="ℹ️ FinBot: новых квитанций нет — ничего не скачано и не загружено."
           else
-            TEXT="✅ FinBot: скачано файлов: $DOWNLOADED, загружено в FinBot: $UPLOADED."
+            TEXT="✅ FinBot: скачано файлов: $downloaded, загружено в FinBot: $UPLOADED."
           fi
-          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_TOKEN }}/sendMessage" \
-            -d "chat_id=${{ secrets.TELEGRAM_CHAT_ID }}" \
-            --data-urlencode "text=$TEXT"
 
-      - name: Notify Telegram — failure
-        if: failure()
-        run: |
-          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_TOKEN }}/sendMessage" \
-            -d "chat_id=${{ secrets.TELEGRAM_CHAT_ID }}" \
-            --data-urlencode "text=❌ FinBot: ошибка! Подробности: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ "$downloaded" -gt 0 ]; then
+            TEXT+=$'\n\nСкачанные PDF:'
+            while IFS= read -r filename; do
+              entry=$'\n'"• $filename"
+              if (( ${#TEXT} + ${#entry} > 4000 )); then
+                send_message "$TEXT"
+                TEXT="📎 FinBot: скачанные PDF (продолжение)"
+              fi
+              TEXT+="$entry"
+            done < "$DOWNLOAD_REPORT"
+          fi
+
+          send_message "$TEXT"

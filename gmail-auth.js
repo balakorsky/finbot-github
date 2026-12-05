@@ -18,9 +18,7 @@ const TOKEN_PATH = path.join(
   'token.json'
 );
 
-const SCOPES = [
-  'https://www.googleapis.com/auth/gmail.readonly',
-];
+const GMAIL_MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
 
 async function main() {
   if (!fs.existsSync(CREDENTIALS_PATH)) {
@@ -32,9 +30,17 @@ async function main() {
   console.log('Opening Google authorization in browser...');
 
   const auth = await authenticate({
-    scopes: SCOPES,
+    scopes: [GMAIL_MODIFY_SCOPE],
     keyfilePath: CREDENTIALS_PATH,
   });
+
+  if (!auth.credentials.scope?.split(/\s+/).includes(GMAIL_MODIFY_SCOPE)) {
+    throw new Error('Gmail modify access was not granted. Run npm run auth and grant the requested access.');
+  }
+
+  if (!auth.credentials.refresh_token) {
+    throw new Error('Google did not return a refresh token. Revoke this app’s access in your Google Account and run npm run auth again.');
+  }
 
   fs.mkdirSync(
     path.dirname(TOKEN_PATH),

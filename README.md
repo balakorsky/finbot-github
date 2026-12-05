@@ -10,6 +10,8 @@ Searches Gmail for receipts and invoices from predefined senders
 
 Downloads PDF attachments automatically
 
+Marks Gmail messages as read after saving their matching PDFs
+
 Avoids processing the same Gmail message more than once
 
 Logs in to FinBot through browser automation
@@ -22,7 +24,7 @@ Runs automatically with GitHub Actions
 
 Supports manual workflow execution from the GitHub Actions UI
 
-Sends Telegram notifications on success or failure
+Sends Telegram notifications with a list of downloaded filenames, even if the upload fails
 
 Keeps credentials outside the source code using GitHub Secrets
 
@@ -169,13 +171,15 @@ Run:
 
 npm run auth
 
-Follow the authorization link and complete the Google OAuth flow.
+Grant the requested access in the browser. The `gmail.modify` permission is required to mark messages as read.
 
 The script creates:
 
 credentials/token.json
 
 token.json contains sensitive OAuth credentials and must never be committed to Git.
+
+If you already authorized the app with `gmail.readonly`, run `npm run auth` again and replace the GitHub Actions secret `TOKEN_JSON` before running the updated workflow. With the GitHub CLI, use `gh secret set TOKEN_JSON < credentials/token.json`.
 
 Local Usage
 
